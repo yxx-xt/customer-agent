@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from app.agent.service import agent_service
 from app.config import settings
 from app.db.postgres import postgres_store
+from app.rag.retriever import rag_retriever
 from app.schemas import (
     ChatRequest,
     ChatResponse,
@@ -19,7 +20,9 @@ from app.schemas import (
     SessionListResponse,
 )
 
-WEB_INDEX_FILE = Path(__file__).resolve().parents[1] / "web" / "index.html"
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+WEB_INDEX_FILE = PROJECT_DIR / "web" / "index.html"
+WEB_DB_FILE = PROJECT_DIR / "web" / "db.html"
 
 
 def verify_api_token(x_api_key: str | None = Header(default=None)) -> None:
@@ -55,6 +58,13 @@ async def serve_index() -> FileResponse:
     if not WEB_INDEX_FILE.exists():
         raise HTTPException(status_code=404, detail="web/index.html 不存在")
     return FileResponse(WEB_INDEX_FILE)
+
+
+@app.get("/db", response_class=FileResponse)
+async def serve_db_viewer() -> FileResponse:
+    if not WEB_DB_FILE.exists():
+        raise HTTPException(status_code=404, detail="web/db.html 不存在")
+    return FileResponse(WEB_DB_FILE)
 
 
 @app.get("/health")
@@ -98,6 +108,69 @@ async def create_session_endpoint(req: SessionCreateRequest) -> SessionItem:
         return SessionItem(thread_id=tid, status="active", message_count=0)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"创建会话失败: {exc}") from exc
+
+
+@app.delete(
+    "/api/sessions/{thread_id}",
+    dependencies=[Depends(verify_api_token)],
+)
+async def delete_session_endpoint(thread_id: str) -> dict[str, str]:
+    try:
+        deleted = await asyncio.to_thread(postgres_store.delete_session, thread_id.strip())
+        if not deleted:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"status": "deleted", "thread_id": thread_id.strip()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"删除会话失败: {exc}") from exc
+
+
+@app.get(
+    "/api/db/postgres",
+    dependencies=[Depends(verify_api_token)],
+)
+async def inspect_postgres_endpoint(
+    thread_id: str | None = None, limit: int = 100
+) -> dict:
+    try:
+        clean_tid = thread_id.strip() if thread_id else None
+        return await asyncio.to_thread(
+            postgres_store.inspect_database, thread_id=clean_tid, message_limit=limit
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"读取 PostgreSQL 失败: {exc}") from exc
+
+
+@app.get(
+    "/api/db/milvus",
+    dependencies=[Depends(verify_api_token)],
+)
+async def inspect_milvus_endpoint(limit: int = 200) -> dict:
+    try:
+        return await asyncio.to_thread(rag_retriever.inspect_collection, limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"读取 Milvus 失败: {exc}") from exc
+
+
+@app.get(
+    "/api/db/milvus/search",
+    dependencies=[Depends(verify_api_token)],
+)
+async def search_milvus_debug_endpoint(q: str, k: int = 5) -> dict:
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="测试查询不能为空")
+    try:
+        hits = await asyncio.to_thread(rag_retriever.retrieve, query, k)
+        return {
+            "query": query,
+            "score_threshold": settings.score_threshold,
+            "metrics": rag_retriever.get_last_metrics(),
+            "hits": hits,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Milvus 检索测试失败: {exc}") from exc
 
 
 @app.post(

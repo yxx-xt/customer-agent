@@ -101,16 +101,19 @@ class PostgresStore:
                     SELECT
                         s.thread_id,
                         s.status,
+                        s.handed_off,
+                        s.ticket_id,
+                        s.created_at,
                         s.updated_at,
                         COUNT(m.id)::int AS message_count
                     FROM chat_sessions s
                     LEFT JOIN chat_messages m ON s.thread_id = m.thread_id
-                    WHERE s.thread_id NOT LIKE '\\_\\_%' ESCAPE '\\'
-                    GROUP BY s.thread_id, s.status, s.updated_at
+                    WHERE s.thread_id NOT LIKE %s ESCAPE '\\'
+                    GROUP BY s.thread_id, s.status, s.handed_off, s.ticket_id, s.created_at, s.updated_at
                     ORDER BY s.updated_at DESC
                     LIMIT %s;
                     """,
-                    (limit,),
+                    ("\\_\\_%", limit),
                 )
                 rows = cur.fetchall()
         return [dict(r) for r in rows]
@@ -175,6 +178,110 @@ class PostgresStore:
                     """,
                     (thread_id,),
                 )
+
+    def delete_session(self, thread_id: str) -> bool:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM chat_sessions WHERE thread_id = %s;", (thread_id,))
+                return cur.rowcount > 0
+
+    def inspect_database(
+        self, thread_id: str | None = None, message_limit: int = 100
+    ) -> dict[str, Any]:
+        with self.connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        table_name,
+                        column_name,
+                        data_type,
+                        character_maximum_length,
+                        is_nullable,
+                        column_default
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name IN ('chat_sessions', 'chat_messages')
+                    ORDER BY table_name, ordinal_position;
+                    """
+                )
+                columns = [dict(r) for r in cur.fetchall()]
+
+                cur.execute(
+                    """
+                    SELECT tablename, indexname, indexdef
+                    FROM pg_indexes
+                    WHERE schemaname = 'public'
+                      AND tablename IN ('chat_sessions', 'chat_messages')
+                    ORDER BY tablename, indexname;
+                    """
+                )
+                indexes = [dict(r) for r in cur.fetchall()]
+
+                cur.execute("SELECT COUNT(*)::int AS cnt FROM chat_sessions;")
+                session_total = cur.fetchone()["cnt"]
+
+                cur.execute("SELECT COUNT(*)::int AS cnt FROM chat_messages;")
+                message_total = cur.fetchone()["cnt"]
+
+                if thread_id:
+                    cur.execute(
+                        """
+                        SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
+                        FROM chat_messages
+                        WHERE thread_id = %s
+                        ORDER BY id DESC
+                        LIMIT %s;
+                        """,
+                        (thread_id, message_limit),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
+                        FROM chat_messages
+                        ORDER BY id DESC
+                        LIMIT %s;
+                        """,
+                        (message_limit,),
+                    )
+                messages = [dict(r) for r in cur.fetchall()]
+
+        sessions = self.list_sessions(limit=100)
+        for s in sessions:
+            if s.get("created_at"):
+                s["created_at"] = s["created_at"].isoformat()
+            if s.get("updated_at"):
+                s["updated_at"] = s["updated_at"].isoformat()
+        for m in messages:
+            if m.get("created_at"):
+                m["created_at"] = m["created_at"].isoformat()
+
+        schemas: dict[str, list[dict[str, Any]]] = {
+            "chat_sessions": [],
+            "chat_messages": [],
+        }
+        for col in columns:
+            tname = col["table_name"]
+            if tname in schemas:
+                schemas[tname].append(col)
+
+        return {
+            "connection": {
+                "host": settings.pg_host,
+                "port": settings.pg_port,
+                "database": settings.pg_db,
+                "user": settings.pg_user,
+            },
+            "counts": {
+                "sessions": session_total,
+                "messages": message_total,
+            },
+            "schemas": schemas,
+            "indexes": indexes,
+            "sessions": sessions,
+            "messages": messages,
+        }
 
 
 postgres_store = PostgresStore()

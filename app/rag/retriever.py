@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from pymilvus import MilvusClient
+from pymilvus import DataType, MilvusClient
 from app.config import settings
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -110,6 +110,7 @@ class EmbeddingCache:
                 "SELECT COUNT(*) FROM embedding_cache"
             ).fetchone()[0]
             return {
+                "db_path": str(self.db_path.name),
                 "memory_items": len(self._mem),
                 "disk_items": total_disk,
                 "hits": self._hits,
@@ -250,6 +251,85 @@ class RagRetriever:
                 }
             )
         return hits
+
+    def inspect_collection(self, limit: int = 200) -> dict[str, Any]:
+        client = self.client
+        col_name = settings.milvus_collection_name
+        exists = client.has_collection(col_name)
+        if not exists:
+            return {
+                "connection": {
+                    "uri": settings.milvus_uri,
+                    "db_name": settings.milvus_db_name,
+                    "collection_name": col_name,
+                    "embed_model": settings.embed_model_name,
+                    "embed_dim": settings.embed_dim,
+                },
+                "exists": False,
+                "row_count": 0,
+                "fields": [],
+                "indexes": [],
+                "chunks": [],
+                "cache_stats": self.cache.stats(),
+            }
+
+        desc = client.describe_collection(col_name)
+        stats = client.get_collection_stats(col_name)
+
+        fields: list[dict[str, Any]] = []
+        for f in desc.get("fields", []):
+            raw_type = f.get("type")
+            try:
+                type_name = DataType(raw_type).name
+            except Exception:
+                type_name = str(raw_type)
+            fields.append(
+                {
+                    "name": f.get("name"),
+                    "type": type_name,
+                    "is_primary": bool(f.get("is_primary", False)),
+                    "params": dict(f.get("params") or {}),
+                }
+            )
+
+        indexes: list[dict[str, Any]] = []
+        try:
+            for idx_name in client.list_indexes(col_name):
+                idx_info = client.describe_index(col_name, idx_name)
+                indexes.append(
+                    {
+                        "index_name": idx_name,
+                        "field_name": idx_info.get("field_name"),
+                        "index_type": idx_info.get("index_type"),
+                        "metric_type": idx_info.get("metric_type"),
+                    }
+                )
+        except Exception:
+            pass
+
+        rows = client.query(
+            collection_name=col_name,
+            filter="id >= 0",
+            output_fields=["id", "chunk_id", "type", "section", "title", "source", "text"],
+            limit=limit,
+        )
+        chunks = sorted((dict(r) for r in rows), key=lambda x: x.get("id", 0))
+
+        return {
+            "connection": {
+                "uri": settings.milvus_uri,
+                "db_name": settings.milvus_db_name,
+                "collection_name": col_name,
+                "embed_model": settings.embed_model_name,
+                "embed_dim": settings.embed_dim,
+            },
+            "exists": True,
+            "row_count": int(stats.get("row_count", len(chunks))),
+            "fields": fields,
+            "indexes": indexes,
+            "chunks": chunks,
+            "cache_stats": self.cache.stats(),
+        }
 
     @staticmethod
     def format_context(hits: list[dict[str, Any]]) -> str:
