@@ -85,13 +85,35 @@ class PostgresStore:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO chat_sessions (thread_id)
-                    VALUES (%s)
+                    INSERT INTO chat_sessions (thread_id, status, updated_at)
+                    VALUES (%s, 'active', NOW())
                     ON CONFLICT (thread_id)
-                    DO UPDATE SET updated_at = NOW();
+                    DO UPDATE SET status = 'active', updated_at = NOW();
                     """,
                     (thread_id,),
                 )
+
+    def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        s.thread_id,
+                        s.status,
+                        s.updated_at,
+                        COUNT(m.id)::int AS message_count
+                    FROM chat_sessions s
+                    LEFT JOIN chat_messages m ON s.thread_id = m.thread_id
+                    WHERE s.thread_id NOT LIKE '\\_\\_%' ESCAPE '\\'
+                    GROUP BY s.thread_id, s.status, s.updated_at
+                    ORDER BY s.updated_at DESC
+                    LIMIT %s;
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+        return [dict(r) for r in rows]
 
     def add_message(
         self,
@@ -106,10 +128,10 @@ class PostgresStore:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO chat_sessions (thread_id)
-                    VALUES (%s)
+                    INSERT INTO chat_sessions (thread_id, status, updated_at)
+                    VALUES (%s, 'active', NOW())
                     ON CONFLICT (thread_id)
-                    DO UPDATE SET updated_at = NOW();
+                    DO UPDATE SET status = 'active', updated_at = NOW();
                     """,
                     (thread_id,),
                 )
@@ -121,16 +143,20 @@ class PostgresStore:
                     (thread_id, role, content, rewritten_question, payload),
                 )
 
-    def get_messages(self, thread_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    def get_messages(self, thread_id: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
                     SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
-                    FROM chat_messages
-                    WHERE thread_id = %s
-                    ORDER BY id ASC
-                    LIMIT %s;
+                    FROM (
+                        SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
+                        FROM chat_messages
+                        WHERE thread_id = %s
+                        ORDER BY id DESC
+                        LIMIT %s
+                    ) recent
+                    ORDER BY id ASC;
                     """,
                     (thread_id, limit),
                 )

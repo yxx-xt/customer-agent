@@ -1,7 +1,8 @@
+import asyncio
 import os
 import re
 import time
-from typing import Any
+from typing import Any, AsyncIterator
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from app.agent.info_agent import info_agent
@@ -49,6 +50,21 @@ FOLLOWUP_PREFIX_PATTERN = re.compile(
 EXPLICIT_ENTITY_KEYWORDS = ("试用版", "基础版", "专业版", "企业版", "星云智仓")
 
 
+def _extract_chunk_text(chunk: Any) -> str:
+    content = getattr(chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "".join(parts)
+    return str(content or "")
+
+
 class CustomerAgentService:
     def __init__(self) -> None:
         self._llm: ChatOpenAI | None = None
@@ -77,6 +93,9 @@ class CustomerAgentService:
                 api_key=settings.zhipuai_api_key,
                 base_url=settings.zhipuai_base_url,
                 temperature=0,
+                timeout=30,
+                max_retries=1,
+                reasoning_effort="low",
             )
         return self._llm
 
@@ -111,36 +130,42 @@ class CustomerAgentService:
 
         return False
 
-    def rewrite_question(
-        self, question: str, messages: list[dict[str, Any]]
-    ) -> tuple[str, bool]:
-        if not self.needs_rewrite(question, messages):
-            return question, False
-
+    @staticmethod
+    def _build_history_text(messages: list[dict[str, Any]]) -> str:
         recent = [m for m in messages if m.get("role") in ("user", "assistant")][-6:]
         history_lines = []
         for msg in recent:
             role_cn = "用户" if msg.get("role") == "user" else "客服"
             history_lines.append(f"{role_cn}：{msg.get('content', '')}")
-        history_text = "\n".join(history_lines)
+        return "\n".join(history_lines)
 
-        resp = self.llm.invoke(build_rewrite_prompt(question, history_text))
-        rewritten = (resp.content or "").strip()
-
+    @staticmethod
+    def _clean_rewritten_text(raw: str, fallback: str) -> tuple[str, bool]:
+        rewritten = (raw or "").strip()
         for prefix in ["改写后的问题：", "改写后的问题:", "问题：", "问题:"]:
             if rewritten.startswith(prefix):
                 rewritten = rewritten[len(prefix) :].strip()
+        final_q = rewritten or fallback
+        return final_q, final_q != fallback
 
-        final_q = rewritten or question
-        return final_q, final_q != question
+    async def arewrite_question(
+        self, question: str, messages: list[dict[str, Any]]
+    ) -> tuple[str, bool]:
+        if not self.needs_rewrite(question, messages):
+            return question, False
+        history_text = self._build_history_text(messages)
+        resp = await self.llm.ainvoke(build_rewrite_prompt(question, history_text))
+        return self._clean_rewritten_text(_extract_chunk_text(resp), question)
 
     @staticmethod
     def _log_latency(ctx: ChatContext, timings: dict[str, Any]) -> None:
         ctx.meta["timings"] = timings
         total = timings.get("total_ms", 0.0)
+        ttft = timings.get("ttft_ms", total)
         cache_tag = "HIT" if timings.get("embed_cache_hit") else "MISS"
         print(
-            f"[Latency] thread={ctx.thread_id} | route={ctx.route} | total={total}ms\n"
+            f"[Latency] thread={ctx.thread_id} | route={ctx.route} | "
+            f"TTFT={ttft}ms | total={total}ms\n"
             f"  ├─ PG读取: {timings.get('pg_read_ms', 0.0)}ms\n"
             f"  ├─ 意图改写: {timings.get('rewrite_ms', 0.0)}ms (triggered={timings.get('rewritten', False)})\n"
             f"  ├─ 向量检索: {timings.get('retrieve_ms', 0.0)}ms "
@@ -149,9 +174,46 @@ class CustomerAgentService:
             f"  └─ PG写入: {timings.get('pg_write_ms', 0.0)}ms"
         )
 
-    def chat(self, question: str, thread_id: str = "default_user") -> dict[str, Any]:
+    @staticmethod
+    def _load_session_history(thread_id: str) -> list[dict[str, Any]]:
+        postgres_store.ensure_session(thread_id)
+        return postgres_store.get_messages(thread_id, limit=50)
+
+    @staticmethod
+    def _save_turn_messages(
+        thread_id: str,
+        user_question: str,
+        assistant_reply: str,
+        rewritten_question: str | None,
+        metadata: dict[str, Any],
+    ) -> None:
+        postgres_store.add_message(
+            thread_id,
+            "user",
+            user_question,
+            rewritten_question=rewritten_question,
+        )
+        postgres_store.add_message(
+            thread_id,
+            "assistant",
+            assistant_reply,
+            rewritten_question=rewritten_question,
+            metadata=metadata,
+        )
+
+    async def astream_chat(
+        self, question: str, thread_id: str = "default_user"
+    ) -> AsyncIterator[dict[str, Any]]:
+        """异步流式对话生成器，依次产出 meta / delta / done（或 error）事件。"""
         t_start = time.perf_counter()
         timings: dict[str, Any] = {}
+        first_token_recorded = False
+
+        def mark_first_token() -> None:
+            nonlocal first_token_recorded
+            if not first_token_recorded:
+                timings["ttft_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
+                first_token_recorded = True
 
         ctx = ChatContext(question=question, thread_id=thread_id)
         ctx = self.pipeline.run_before(ctx)
@@ -159,52 +221,67 @@ class CustomerAgentService:
         if ctx.blocked_reply is not None:
             ctx.route = "blocked"
             ctx.reply = ctx.blocked_reply
+            ctx = self.pipeline.run_after(ctx)
+            mark_first_token()
             timings["total_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
             self._log_latency(ctx, timings)
-            ctx = self.pipeline.run_after(ctx)
-            return {
-                "thread_id": thread_id,
-                "reply": ctx.reply,
-                "rewritten_question": None,
-                "sources": [],
+            yield {
+                "event": "meta",
+                "data": {
+                    "thread_id": thread_id,
+                    "route": ctx.route,
+                    "rewritten_question": None,
+                    "sources": [],
+                },
             }
+            yield {"event": "delta", "data": {"content": ctx.reply}}
+            yield {"event": "done", "data": {"timings": timings}}
+            return
 
         question = ctx.question
 
-        # 阶段 1: PG 读取会话与历史
+        # 阶段 1: 非阻塞 PG 读取会话与历史
         t0 = time.perf_counter()
-        postgres_store.ensure_session(thread_id)
-        history_messages = postgres_store.get_messages(thread_id, limit=50)
+        history_messages = await asyncio.to_thread(self._load_session_history, thread_id)
         timings["pg_read_ms"] = round((time.perf_counter() - t0) * 1000, 1)
 
         # 路由 1: 历史问题查询
         if self.is_history_question(question):
             ctx.route = "history"
             ctx.reply = self._build_history_answer(history_messages)
+            ctx = self.pipeline.run_after(ctx)
+            mark_first_token()
+            yield {
+                "event": "meta",
+                "data": {
+                    "thread_id": thread_id,
+                    "route": ctx.route,
+                    "rewritten_question": None,
+                    "sources": [],
+                },
+            }
+            yield {"event": "delta", "data": {"content": ctx.reply}}
+
             t_w = time.perf_counter()
-            postgres_store.add_message(thread_id, "user", question)
+            await asyncio.to_thread(
+                self._save_turn_messages,
+                thread_id,
+                question,
+                ctx.reply,
+                None,
+                {"type": "history_query", **ctx.meta},
+            )
             timings["pg_write_ms"] = round((time.perf_counter() - t_w) * 1000, 1)
             timings["total_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
             self._log_latency(ctx, timings)
-            ctx = self.pipeline.run_after(ctx)
-            postgres_store.add_message(
-                thread_id,
-                "assistant",
-                ctx.reply,
-                metadata={"type": "history_query", **ctx.meta},
-            )
-            return {
-                "thread_id": thread_id,
-                "reply": ctx.reply,
-                "rewritten_question": None,
-                "sources": [],
-            }
+            yield {"event": "done", "data": {"timings": timings}}
+            return
 
         # 路由 2: 身份与产品信息检索 Agent
         if info_agent.is_identity_query(question):
             ctx.route = "info_agent"
             t_r = time.perf_counter()
-            info_res = info_agent.answer(question, llm=self.llm)
+            info_res = await asyncio.to_thread(info_agent.answer, question, self.llm)
             timings["retrieve_ms"] = round((time.perf_counter() - t_r) * 1000, 1)
             r_metrics = rag_retriever.get_last_metrics()
             timings["embed_ms"] = r_metrics.get("embed_ms", 0.0)
@@ -213,98 +290,93 @@ class CustomerAgentService:
 
             ctx.reply = info_res["reply"]
             ctx.sources = info_res["sources"]
+            ctx = self.pipeline.run_after(ctx)
+            mark_first_token()
+
+            yield {
+                "event": "meta",
+                "data": {
+                    "thread_id": thread_id,
+                    "route": ctx.route,
+                    "rewritten_question": None,
+                    "sources": ctx.sources,
+                },
+            }
+            yield {"event": "delta", "data": {"content": ctx.reply}}
 
             t_w = time.perf_counter()
-            postgres_store.add_message(thread_id, "user", question)
+            await asyncio.to_thread(
+                self._save_turn_messages,
+                thread_id,
+                question,
+                ctx.reply,
+                None,
+                {"type": "info_agent", "sources": ctx.sources, **ctx.meta},
+            )
             timings["pg_write_ms"] = round((time.perf_counter() - t_w) * 1000, 1)
             timings["total_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
             self._log_latency(ctx, timings)
-            ctx = self.pipeline.run_after(ctx)
-            postgres_store.add_message(
-                thread_id,
-                "assistant",
-                ctx.reply,
-                metadata={"type": "info_agent", "sources": ctx.sources, **ctx.meta},
-            )
-            return {
-                "thread_id": thread_id,
-                "reply": ctx.reply,
-                "rewritten_question": None,
-                "sources": ctx.sources,
-            }
+            yield {"event": "done", "data": {"timings": timings}}
+            return
 
-        # 路由 3: 按需问题改写 + RAG 检索 + LLM 生成
+        # 路由 3: 按需问题改写 + RAG 检索 + 流式 LLM 生成
         ctx.route = "rag"
 
-        # 阶段 2: 意图改写
+        # 阶段 2: 异步意图改写
         t_rw = time.perf_counter()
-        standalone_question, did_rewrite = self.rewrite_question(question, history_messages)
+        standalone_question, did_rewrite = await self.arewrite_question(question, history_messages)
         timings["rewrite_ms"] = round((time.perf_counter() - t_rw) * 1000, 1)
         timings["rewritten"] = did_rewrite
         ctx.rewritten_question = standalone_question if did_rewrite else None
         ctx.meta["rewritten"] = did_rewrite
 
-        # 阶段 3 & 4: Embedding + Milvus 检索
+
+        # 阶段 3 & 4: 非阻塞 Embedding + Milvus 检索（Top-3 并过滤低于阈值的尾部噪声）
         t_ret = time.perf_counter()
-        hits = rag_retriever.retrieve(standalone_question, k=5)
+        raw_hits = await asyncio.to_thread(rag_retriever.retrieve, standalone_question, 3)
+        hits = [h for h in raw_hits if h.get("score", 0.0) >= settings.score_threshold]
         timings["retrieve_ms"] = round((time.perf_counter() - t_ret) * 1000, 1)
         r_metrics = rag_retriever.get_last_metrics()
         timings["embed_ms"] = r_metrics.get("embed_ms", 0.0)
         timings["embed_cache_hit"] = r_metrics.get("cache_hit", False)
         timings["milvus_ms"] = r_metrics.get("milvus_ms", 0.0)
 
-        top_score = hits[0]["score"] if hits else 0.0
+        top_score = hits[0]["score"] if hits else (raw_hits[0]["score"] if raw_hits else 0.0)
 
-        if top_score < settings.score_threshold:
+        if not hits:
+
             ctx.reply = (
                 "我不知道。当前知识库主要包含产品套餐、售价与增购、订单与 API 额度、"
                 "店铺与权限、数据保留、退款及发票等信息，没有找到与您问题相关的内容。"
             )
+            ctx = self.pipeline.run_after(ctx)
+            mark_first_token()
+            yield {
+                "event": "meta",
+                "data": {
+                    "thread_id": thread_id,
+                    "route": ctx.route,
+                    "rewritten_question": ctx.rewritten_question,
+                    "sources": [],
+                },
+            }
+            yield {"event": "delta", "data": {"content": ctx.reply}}
+
             t_w = time.perf_counter()
-            postgres_store.add_message(
+            await asyncio.to_thread(
+                self._save_turn_messages,
                 thread_id,
-                "user",
                 question,
-                rewritten_question=ctx.rewritten_question,
+                ctx.reply,
+                ctx.rewritten_question,
+                {"top_score": top_score, "fallback": True, **ctx.meta},
             )
             timings["pg_write_ms"] = round((time.perf_counter() - t_w) * 1000, 1)
             timings["total_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
             self._log_latency(ctx, timings)
-            ctx = self.pipeline.run_after(ctx)
-            postgres_store.add_message(
-                thread_id,
-                "assistant",
-                ctx.reply,
-                rewritten_question=ctx.rewritten_question,
-                metadata={"top_score": top_score, "fallback": True, **ctx.meta},
-            )
-            return {
-                "thread_id": thread_id,
-                "reply": ctx.reply,
-                "rewritten_question": ctx.rewritten_question,
-                "sources": [],
-            }
+            yield {"event": "done", "data": {"timings": timings}}
+            return
 
-        # 阶段 5: 主回答 LLM 生成
-        context = rag_retriever.format_context(hits)
-        user_prompt = f"""请根据以下上下文回答用户的问题。
-
-上下文：
-{context}
-
-用户问题：{standalone_question}
-"""
-        t_llm = time.perf_counter()
-        resp = self.llm.invoke(
-            [
-                SystemMessage(content=CUSTOMER_SERVICE_SYSTEM_PROMPT),
-                HumanMessage(content=user_prompt),
-            ]
-        )
-        timings["llm_ms"] = round((time.perf_counter() - t_llm) * 1000, 1)
-        raw_reply = resp.content if isinstance(resp.content, str) else str(resp.content)
-
-        ctx.reply = raw_reply
         ctx.sources = [
             {
                 "chunk_id": h.get("chunk_id"),
@@ -316,34 +388,89 @@ class CustomerAgentService:
             for h in hits
         ]
 
-        # 阶段 6: PG 写入
+        # 检索完成立即推送 meta 事件，让前端先展示改写意图与知识库溯源
+        yield {
+            "event": "meta",
+            "data": {
+                "thread_id": thread_id,
+                "route": ctx.route,
+                "rewritten_question": ctx.rewritten_question,
+                "sources": ctx.sources,
+            },
+        }
+
+        # 阶段 5: 流式调用主回答 LLM
+        context = rag_retriever.format_context(hits)
+        user_prompt = f"""请根据以下上下文回答用户的问题。
+
+上下文：
+{context}
+
+用户问题：{standalone_question}
+"""
+        t_llm = time.perf_counter()
+        chunks: list[str] = []
+        try:
+            async for chunk in self.llm.astream(
+                [
+                    SystemMessage(content=CUSTOMER_SERVICE_SYSTEM_PROMPT),
+                    HumanMessage(content=user_prompt),
+                ]
+            ):
+                piece = _extract_chunk_text(chunk)
+                if piece:
+                    mark_first_token()
+                    chunks.append(piece)
+                    yield {"event": "delta", "data": {"content": piece}}
+        except Exception as exc:
+            yield {"event": "error", "data": {"detail": f"模型流式生成异常: {exc}"}}
+            return
+
+        timings["llm_ms"] = round((time.perf_counter() - t_llm) * 1000, 1)
+        ctx.reply = "".join(chunks)
+        ctx = self.pipeline.run_after(ctx)
+
+        # 阶段 6: 非阻塞 PG 写入
         t_w = time.perf_counter()
-        postgres_store.add_message(
+        await asyncio.to_thread(
+            self._save_turn_messages,
             thread_id,
-            "user",
             question,
-            rewritten_question=ctx.rewritten_question,
+            ctx.reply,
+            ctx.rewritten_question,
+            {"top_score": top_score, "sources": ctx.sources, **ctx.meta},
         )
         timings["pg_write_ms"] = round((time.perf_counter() - t_w) * 1000, 1)
         timings["total_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
-
         self._log_latency(ctx, timings)
-        ctx = self.pipeline.run_after(ctx)
 
-        postgres_store.add_message(
-            thread_id,
-            "assistant",
-            ctx.reply,
-            rewritten_question=ctx.rewritten_question,
-            metadata={"top_score": top_score, "sources": ctx.sources, **ctx.meta},
-        )
+        yield {"event": "done", "data": {"timings": timings}}
+
+    async def achat(self, question: str, thread_id: str = "default_user") -> dict[str, Any]:
+        """非流式异步兼容接口（供 /api/chat 与测速脚本使用）。"""
+        meta: dict[str, Any] = {}
+        parts: list[str] = []
+        async for evt in self.astream_chat(question=question, thread_id=thread_id):
+            if evt["event"] == "meta":
+                meta = evt["data"]
+            elif evt["event"] == "delta":
+                parts.append(evt["data"].get("content", ""))
+            elif evt["event"] == "error":
+                raise RuntimeError(evt["data"].get("detail", "对话生成失败"))
 
         return {
             "thread_id": thread_id,
-            "reply": ctx.reply,
-            "rewritten_question": ctx.rewritten_question,
-            "sources": ctx.sources,
+            "reply": "".join(parts).strip(),
+            "rewritten_question": meta.get("rewritten_question"),
+            "sources": meta.get("sources", []),
         }
+
+    def chat(self, question: str, thread_id: str = "default_user") -> dict[str, Any]:
+        """保留同步入口，兼容直接调用同步方法的测试脚本。"""
+        return asyncio.run(self.achat(question=question, thread_id=thread_id))
+
+    async def aclear_history(self, thread_id: str) -> None:
+        await asyncio.to_thread(postgres_store.clear_session, thread_id)
 
     def clear_history(self, thread_id: str) -> None:
         postgres_store.clear_session(thread_id)

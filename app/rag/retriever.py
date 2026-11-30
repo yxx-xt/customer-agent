@@ -121,7 +121,9 @@ class RagRetriever:
     def __init__(self) -> None:
         self._embeddings: GoogleGenerativeAIEmbeddings | None = None
         self._client: MilvusClient | None = None
-        self._local = threading.local()
+        self._collection_ready: bool = False
+        self._last_embed: dict[str, Any] = {"embed_ms": 0.0, "cache_hit": False}
+        self._last_metrics: dict[str, Any] = {}
         self.cache = EmbeddingCache(
             db_path=PROJECT_DIR / "data" / "embedding_cache.db",
             max_memory_items=2048,
@@ -150,13 +152,13 @@ class RagRetriever:
         return self._client
 
     def get_last_metrics(self) -> dict[str, Any]:
-        return getattr(self._local, "metrics", {})
+        return dict(self._last_metrics)
 
     def embed_query(self, text: str) -> list[float]:
         t0 = time.perf_counter()
         cached = self.cache.get(settings.embed_model_name, text)
         if cached is not None:
-            self._local.last_embed = {
+            self._last_embed = {
                 "embed_ms": round((time.perf_counter() - t0) * 1000, 1),
                 "cache_hit": True,
             }
@@ -164,7 +166,7 @@ class RagRetriever:
 
         vec = self.embeddings.embed_query(text)
         self.cache.set_many(settings.embed_model_name, [(text, vec)])
-        self._local.last_embed = {
+        self._last_embed = {
             "embed_ms": round((time.perf_counter() - t0) * 1000, 1),
             "cache_hit": False,
         }
@@ -199,36 +201,34 @@ class RagRetriever:
 
         return [vec for vec in results if vec is not None]
 
-    def retrieve(self, query: str, k: int = 5) -> list[dict[str, Any]]:
+    def retrieve(self, query: str, k: int = 3) -> list[dict[str, Any]]:
         t_total = time.perf_counter()
-        t_cli = time.perf_counter()
         client = self.client
-        client_init_ms = round((time.perf_counter() - t_cli) * 1000, 1)
 
-        if not client.has_collection(settings.milvus_collection_name):
-            self._local.metrics = {
-                "client_init_ms": client_init_ms,
-                "embed_ms": 0.0,
-                "cache_hit": False,
-                "milvus_ms": 0.0,
-                "total_retrieve_ms": round((time.perf_counter() - t_total) * 1000, 1),
-            }
-            return []
+        if not self._collection_ready:
+            if not client.has_collection(settings.milvus_collection_name):
+                self._last_metrics = {
+                    "embed_ms": 0.0,
+                    "cache_hit": False,
+                    "milvus_ms": 0.0,
+                    "total_retrieve_ms": round((time.perf_counter() - t_total) * 1000, 1),
+                }
+                return []
+            self._collection_ready = True
 
         query_vec = self.embed_query(query)
-        embed_info = getattr(self._local, "last_embed", {"embed_ms": 0.0, "cache_hit": False})
+        embed_info = dict(self._last_embed)
 
         t_search = time.perf_counter()
         res = client.search(
             collection_name=settings.milvus_collection_name,
             data=[query_vec],
             limit=k,
-            output_fields=["chunk_id", "type", "source", "text"],
+            output_fields=["chunk_id", "type", "section", "title", "source", "text"],
         )
         milvus_ms = round((time.perf_counter() - t_search) * 1000, 1)
 
-        self._local.metrics = {
-            "client_init_ms": client_init_ms,
+        self._last_metrics = {
             "embed_ms": embed_info["embed_ms"],
             "cache_hit": embed_info["cache_hit"],
             "milvus_ms": milvus_ms,
@@ -242,6 +242,8 @@ class RagRetriever:
                 {
                     "chunk_id": entity.get("chunk_id", item.get("id")),
                     "type": entity.get("type", "knowledge"),
+                    "section": entity.get("section", ""),
+                    "title": entity.get("title", ""),
                     "source": entity.get("source", "knowledge.txt"),
                     "text": entity.get("text", ""),
                     "score": float(item.get("distance", 0.0)),

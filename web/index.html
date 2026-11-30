@@ -201,6 +201,7 @@
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.09);
       color: var(--sidebar-muted);
+      flex-shrink: 0;
     }
 
     .sidebar-footer {
@@ -343,17 +344,6 @@
     .btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      color: #fff;
-      border-color: var(--accent);
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
     }
 
     .btn-danger {
@@ -559,6 +549,36 @@
       font-size: 12.5px;
     }
 
+    .thinking-hint {
+      color: var(--text-muted);
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .streaming-cursor {
+      display: inline-block;
+      width: 6px;
+      height: 14px;
+      background: var(--accent);
+      margin-left: 3px;
+      vertical-align: -2px;
+      border-radius: 2px;
+      animation: blink 0.9s steps(2, start) infinite;
+    }
+
+    @keyframes blink {
+      to { visibility: hidden; }
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
     .rewrite-pill {
       display: inline-flex;
       align-items: center;
@@ -576,6 +596,17 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .latency-pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      color: #047857;
+      background: var(--success-soft);
+      border: 1px solid #a7f3d0;
+      padding: 3px 9px;
+      border-radius: 999px;
     }
 
     /* 知识库溯源折叠面板 */
@@ -830,7 +861,7 @@
           <span id="serviceStatusText">检测中...</span>
         </span>
       </div>
-      <div>多轮改写 · Milvus RAG · PG 记忆</div>
+      <div>流式 SSE · Milvus RAG · PG 记忆</div>
     </div>
   </aside>
 
@@ -877,6 +908,7 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    const ACTIVE_THREAD_KEY = "clouderp_active_thread";
     const PRESET_SESSIONS = ["web_user_01", "vip_merchant_02", "finance_refund_03"];
     const QUICK_QUESTIONS = [
       {
@@ -909,16 +941,10 @@
         rewritten: "星云智仓 CloudERP 基础版是否支持按月购买、最低价格及年付价格是多少？",
         sources: [
           {
-            chunk_id: 5,
+            chunk_id: "chunk_0004",
             type: "plan",
             score: 0.9124,
-            snippet: "2. 基础版 - 价格：2980 元 / 年（支持按季付，季度价 890 元；不支持按月单买）..."
-          },
-          {
-            chunk_id: 34,
-            type: "faq",
-            score: 0.8841,
-            snippet: "问：基础版可以按月购买吗？最低怎么卖？答：基础版不支持按月单买，最低支持按季度订阅..."
+            snippet: "【所属模块：二、套餐说明 > 2. 基础版】价格：2980 元 / 年（支持按季付，季度价 890 元；不支持按月单买）..."
           }
         ]
       },
@@ -929,64 +955,20 @@
         rewritten: "大促期间月度处理订单量超出套餐额度时，是否会立即停止打单及超额如何计费？",
         sources: [
           {
-            chunk_id: 14,
+            chunk_id: "chunk_0012",
             type: "rule",
             score: 0.9285,
-            snippet: "当月有效订单超出套餐内含额度时，系统不会在高峰期直接拦截打单，而是先启用 20% 的免费超额缓冲额度..."
-          },
-          {
-            chunk_id: 35,
-            type: "faq",
-            score: 0.8962,
-            snippet: "问：大促期间订单突然暴增超过套餐额度，会直接停掉不让打单吗？答：不会直接停单..."
-          }
-        ]
-      },
-      {
-        keywords: ["增购", "升级", "店铺不够", "加油包", "仓库", "账号"],
-        reply:
-          "店铺不够用**不一定必须升级到专业版**。如果仅需增加少量单项资源，可以直接购买**独立资源增购包**（有效期与主套餐对齐）：\n- **店铺增购包**：**100 元 / 店铺 / 年**（基础版最多增购 10 个，专业版最多增购 30 个）\n- **实体仓增购包**：**600 元 / 仓库 / 年**\n- **员工账号增购包**：**180 元 / 账号 / 年**\n- **订单流量加油包**：**500 元 / 50000 单**（当年有效，跨自然月可结转）\n\n如果同时需要更多仓库、员工账号或自动化拆合单功能，再补差价升级到专业版会更划算。",
-        rewritten: "基础版店铺数量不足时，是必须升级到专业版还是可以购买店铺增购包？",
-        sources: [
-          {
-            chunk_id: 11,
-            type: "rule",
-            score: 0.9056,
-            snippet: "当商家当前版本功能够用，仅单项资源不足时，可单独购买增购包：店铺增购包 100 元 / 店铺 / 年..."
-          },
-          {
-            chunk_id: 36,
-            type: "faq",
-            score: 0.8790,
-            snippet: "问：我买了基础版，后面店铺不够用了必须升级到专业版吗？答：不一定..."
-          }
-        ]
-      },
-      {
-        keywords: ["退款", "退全款", "发票", "红字", "退货"],
-        reply:
-          "基础版与专业版支持**首购 7 天无忧退款**（自首次付费成功起 7 个自然日 / 168 小时内）：\n- 累计处理订单 **≤ 500 单** 且未开具专票：可申请 **100% 全额原路退款**\n- 累计处理订单 **501 ~ 3000 单**：扣除 **20%** 系统初始化与技术服务费，退还 **80%**\n- 超过 7 个自然日、累计订单 **> 3000 单**、续费/升级差价/增购包不支持退款\n\n如已开具发票，需先完成红字发票冲销流程后再退款。",
-        rewritten: "星云智仓 CloudERP 购买后如何申请退款，什么情况下可以退全款？",
-        sources: [
-          {
-            chunk_id: 25,
-            type: "rule",
-            score: 0.9173,
-            snippet: "基础版与专业版支持“首购 7 天无忧退款”：自首次付费成功之时起 7 个自然日内，若累计处理订单量未超过 500 单..."
-          },
-          {
-            chunk_id: 38,
-            type: "faq",
-            score: 0.8815,
-            snippet: "问：购买后觉得不合适怎么退款？能退全款吗？答：基础版和专业版在首次付费后 7 个自然日内..."
+            snippet: "【所属模块：四、订单额度与超额计费规则 > 2. 订单超额缓冲与阶梯计费】当月有效订单超出套餐内含额度时..."
           }
         ]
       }
     ];
 
+    const savedThread = (localStorage.getItem(ACTIVE_THREAD_KEY) || "").trim() || "web_user_01";
     const state = {
       sessions: [...PRESET_SESSIONS],
-      activeThread: "web_user_01",
+      sessionMeta: {},
+      activeThread: savedThread,
       backendOnline: false,
       isSending: false
     };
@@ -1008,6 +990,14 @@
     const statusDotEl = document.getElementById("serviceStatusDot");
     const statusTextEl = document.getElementById("serviceStatusText");
     const toastEl = document.getElementById("toast");
+
+    threadInputEl.value = state.activeThread;
+
+    function setActiveThread(tid) {
+      state.activeThread = tid;
+      threadInputEl.value = tid;
+      localStorage.setItem(ACTIVE_THREAD_KEY, tid);
+    }
 
     function showToast(msg) {
       toastEl.textContent = msg;
@@ -1065,15 +1055,52 @@
       return html || "<p></p>";
     }
 
+    function buildSourcesHtml(sources) {
+      if (!Array.isArray(sources) || sources.length === 0) return "";
+      return `
+        <details class="sources-box">
+          <summary class="sources-summary">
+            <span>知识库命中片段（${sources.length} 条）</span>
+            <span>点击展开</span>
+          </summary>
+          <div class="sources-list">
+            ${sources
+              .map(
+                (s, i) => `
+              <div class="source-card">
+                <div class="source-meta">
+                  <span>#${i + 1} · chunk_id: ${escapeHtml(s.chunk_id ?? "-")} · ${escapeHtml(s.type || "rule")}</span>
+                  <span class="score-badge">相似度 ${escapeHtml(s.score ?? "-")}</span>
+                </div>
+                <div class="source-snippet">${escapeHtml(s.snippet || s.text || "")}</div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </details>
+      `;
+    }
+
     function renderSessions() {
+      if (!state.sessions.includes(state.activeThread)) {
+        state.sessions.unshift(state.activeThread);
+      }
       sessionCountEl.textContent = String(state.sessions.length);
       sessionListEl.innerHTML = "";
       state.sessions.forEach((tid) => {
+        const meta = state.sessionMeta[tid];
+        const countLabel =
+          tid === state.activeThread
+            ? "当前"
+            : meta && typeof meta.message_count === "number" && meta.message_count > 0
+            ? `${meta.message_count}条`
+            : "会话";
         const item = document.createElement("div");
         item.className = `session-item ${tid === state.activeThread ? "active" : ""}`;
         item.innerHTML = `
           <span class="session-name" title="${escapeHtml(tid)}">${escapeHtml(tid)}</span>
-          <span class="session-badge">${tid === state.activeThread ? "当前" : "会话"}</span>
+          <span class="session-badge">${escapeHtml(countLabel)}</span>
         `;
         item.addEventListener("click", () => {
           switchThread(tid);
@@ -1081,6 +1108,48 @@
         });
         sessionListEl.appendChild(item);
       });
+    }
+
+    async function syncSessionsFromBackend() {
+      if (!state.backendOnline) return;
+      try {
+        const res = await fetch("/api/sessions?limit=50", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const dbSessions = Array.isArray(data.sessions) ? data.sessions : [];
+        const merged = [];
+        const metaMap = {};
+
+        for (const s of dbSessions) {
+          if (s && s.thread_id) {
+            merged.push(s.thread_id);
+            metaMap[s.thread_id] = s;
+          }
+        }
+        for (const preset of PRESET_SESSIONS) {
+          if (!merged.includes(preset)) {
+            merged.push(preset);
+          }
+        }
+        if (!merged.includes(state.activeThread)) {
+          merged.unshift(state.activeThread);
+        }
+
+        state.sessions = merged;
+        state.sessionMeta = metaMap;
+        renderSessions();
+      } catch (_) {}
+    }
+
+    async function persistSessionToBackend(tid) {
+      if (!state.backendOnline || !tid) return;
+      try {
+        await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ thread_id: tid })
+        });
+      } catch (_) {}
     }
 
     function renderFaqStrip() {
@@ -1107,7 +1176,7 @@
       card.innerHTML = `
         <div class="welcome-header">
           <div class="welcome-title">您好，欢迎使用星云智仓 CloudERP 智能客服</div>
-          <span class="welcome-tag">支持多轮记忆 · 知识库溯源</span>
+          <span class="welcome-tag">流式输出 · 多轮记忆 · 知识库溯源</span>
         </div>
         <div class="welcome-desc">
           我可以为您解答星云智仓 CloudERP 的版本定价、季度/年度计费、大促订单缓冲与超额计费、店铺/仓库/账号增购、数据保留期、退款与开票规则。点击下方高频问题即可快速体验：
@@ -1154,45 +1223,127 @@
       }
       body.appendChild(bubble);
 
-      if (role === "assistant" && extra.rewritten_question) {
-        const pill = document.createElement("div");
-        pill.className = "rewrite-pill";
-        pill.title = extra.rewritten_question;
-        pill.innerHTML = `<strong>改写意图：</strong><span>${escapeHtml(extra.rewritten_question)}</span>`;
-        body.appendChild(pill);
+      if (role === "assistant" && (extra.rewritten_question || extra.ttft_ms)) {
+        const metaRow = document.createElement("div");
+        metaRow.className = "meta-row";
+        if (extra.rewritten_question) {
+          const pill = document.createElement("div");
+          pill.className = "rewrite-pill";
+          pill.title = extra.rewritten_question;
+          pill.innerHTML = `<strong>改写意图：</strong><span>${escapeHtml(extra.rewritten_question)}</span>`;
+          metaRow.appendChild(pill);
+        }
+        if (extra.ttft_ms) {
+          const lat = document.createElement("span");
+          lat.className = "latency-pill";
+          lat.textContent = `首字 ${extra.ttft_ms}ms`;
+          metaRow.appendChild(lat);
+        }
+        body.appendChild(metaRow);
       }
 
       if (role === "assistant" && Array.isArray(extra.sources) && extra.sources.length > 0) {
-        const box = document.createElement("details");
-        box.className = "sources-box";
-        box.innerHTML = `
-          <summary class="sources-summary">
-            <span>知识库命中片段（${extra.sources.length} 条）</span>
-            <span>点击展开</span>
-          </summary>
-          <div class="sources-list">
-            ${extra.sources
-              .map(
-                (s, i) => `
-              <div class="source-card">
-                <div class="source-meta">
-                  <span>#${i + 1} · chunk_id: ${escapeHtml(s.chunk_id ?? "-")} · ${escapeHtml(s.type || "rule")}</span>
-                  <span class="score-badge">相似度 ${escapeHtml(s.score ?? "-")}</span>
-                </div>
-                <div class="source-snippet">${escapeHtml(s.snippet || s.text || "")}</div>
-              </div>
-            `
-              )
-              .join("")}
-          </div>
-        `;
-        body.appendChild(box);
+        const wrap = document.createElement("div");
+        wrap.innerHTML = buildSourcesHtml(extra.sources);
+        if (wrap.firstElementChild) {
+          body.appendChild(wrap.firstElementChild);
+        }
       }
 
       row.appendChild(avatar);
       row.appendChild(body);
       chatInnerEl.appendChild(row);
       scrollToBottom();
+    }
+
+    function createStreamingAssistantMessage() {
+      const row = document.createElement("div");
+      row.className = "message-row assistant";
+
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = "AI";
+
+      const body = document.createElement("div");
+      body.className = "message-body";
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.innerHTML = `<span class="thinking-hint">正在检索知识库并组织回复<span class="streaming-cursor"></span></span>`;
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "meta-row";
+      metaRow.style.display = "none";
+
+      const sourcesWrap = document.createElement("div");
+
+      body.appendChild(bubble);
+      body.appendChild(metaRow);
+      body.appendChild(sourcesWrap);
+
+      row.appendChild(avatar);
+      row.appendChild(body);
+      chatInnerEl.appendChild(row);
+      scrollToBottom();
+
+      let fullText = "";
+      let rafPending = false;
+      let finished = false;
+
+      function paint(isFinal = false) {
+        if (!fullText && !isFinal) return;
+        const rendered = renderMarkdown(fullText);
+        if (isFinal) {
+          bubble.innerHTML = rendered;
+        } else {
+          bubble.innerHTML = `${rendered}<span class="streaming-cursor"></span>`;
+        }
+        scrollToBottom();
+      }
+
+      return {
+        setMeta(meta) {
+          if (meta.rewritten_question) {
+            metaRow.style.display = "flex";
+            const pill = document.createElement("div");
+            pill.className = "rewrite-pill";
+            pill.title = meta.rewritten_question;
+            pill.innerHTML = `<strong>改写意图：</strong><span>${escapeHtml(meta.rewritten_question)}</span>`;
+            metaRow.appendChild(pill);
+          }
+          if (Array.isArray(meta.sources) && meta.sources.length > 0) {
+            sourcesWrap.innerHTML = buildSourcesHtml(meta.sources);
+          }
+          scrollToBottom();
+        },
+        appendToken(piece) {
+          fullText += piece;
+          if (!rafPending && !finished) {
+            rafPending = true;
+            requestAnimationFrame(() => {
+              rafPending = false;
+              if (!finished) paint(false);
+            });
+          }
+        },
+        finish(timings) {
+          finished = true;
+          paint(true);
+          if (timings && timings.ttft_ms) {
+            metaRow.style.display = "flex";
+            const lat = document.createElement("span");
+            lat.className = "latency-pill";
+            lat.textContent = `首字 ${timings.ttft_ms}ms · 总计 ${timings.total_ms}ms`;
+            metaRow.appendChild(lat);
+          }
+          scrollToBottom();
+        },
+        fail(errMsg) {
+          finished = true;
+          bubble.innerHTML = renderMarkdown(`抱歉，请求处理出错：${errMsg}`);
+          scrollToBottom();
+        }
+      };
     }
 
     function scrollToBottom() {
@@ -1210,9 +1361,7 @@
           statusTextEl.textContent = "FastAPI 已连接";
           return;
         }
-      } catch (_) {
-        // 离线预览模式下自动降级为演示模式
-      }
+      } catch (_) {}
       state.backendOnline = false;
       statusDotEl.className = "status-dot demo";
       statusTextEl.textContent = "预览演示模式";
@@ -1230,16 +1379,15 @@
       }
       return {
         reply:
-          "当前处于前端预览演示模式。连接 FastAPI 后端（`/api/chat`）后，我将结合 Milvus 知识库与 PostgreSQL 多轮历史为您精准检索解答。\n\n您也可以直接点击上方快捷问题体验套餐价格、大促缓冲、资源增购与退款规则。",
-        rewritten_question: question,
+          "当前处于前端预览演示模式。连接 FastAPI 后端（`/api/chat/stream`）后，我将结合 Milvus 知识库与 PostgreSQL 多轮历史为您流式检索解答。",
+        rewritten_question: null,
         sources: []
       };
     }
 
     async function loadHistory(silent = false) {
       const tid = (threadInputEl.value || "").trim() || "web_user_01";
-      threadInputEl.value = tid;
-      state.activeThread = tid;
+      setActiveThread(tid);
       if (!state.sessions.includes(tid)) {
         state.sessions.unshift(tid);
       }
@@ -1254,16 +1402,19 @@
       }
 
       try {
-        const res = await fetch(`/api/history/${encodeURIComponent(tid)}`);
+        const res = await fetch(`/api/history/${encodeURIComponent(tid)}`, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const msgs = Array.isArray(data.messages) ? data.messages : [];
         msgs.forEach((m) => {
           if (m.role === "user" || m.role === "assistant") {
-            const sources = m.metadata && Array.isArray(m.metadata.sources) ? m.metadata.sources : [];
+            const meta = m.metadata || {};
+            const sources = Array.isArray(meta.sources) ? meta.sources : [];
+            const ttft_ms = meta.timings && meta.timings.ttft_ms ? meta.timings.ttft_ms : null;
             appendMessage(m.role, m.content, {
               rewritten_question: m.role === "assistant" ? m.rewritten_question : null,
-              sources
+              sources,
+              ttft_ms
             });
           }
         });
@@ -1273,11 +1424,16 @@
       }
     }
 
-    function switchThread(tid) {
-      threadInputEl.value = tid;
-      state.activeThread = tid;
+    async function switchThread(tid) {
+      const cleanTid = (tid || "").trim() || "web_user_01";
+      setActiveThread(cleanTid);
+      if (!state.sessions.includes(cleanTid)) {
+        state.sessions.unshift(cleanTid);
+      }
       renderSessions();
-      loadHistory(true);
+      await persistSessionToBackend(cleanTid);
+      await loadHistory(true);
+      await syncSessionsFromBackend();
     }
 
     async function sendQuestion() {
@@ -1289,8 +1445,7 @@
       }
 
       const tid = (threadInputEl.value || "").trim() || "web_user_01";
-      threadInputEl.value = tid;
-      state.activeThread = tid;
+      setActiveThread(tid);
       if (!state.sessions.includes(tid)) {
         state.sessions.unshift(tid);
         renderSessions();
@@ -1303,31 +1458,92 @@
 
       state.isSending = true;
       sendBtnEl.disabled = true;
-      sendBtnEl.textContent = "检索中...";
+      sendBtnEl.textContent = "生成中...";
+
+      if (!state.backendOnline) {
+        await new Promise((r) => setTimeout(r, 260));
+        const demo = getDemoReply(question);
+        appendMessage("assistant", demo.reply, demo);
+        state.isSending = false;
+        sendBtnEl.disabled = false;
+        sendBtnEl.textContent = "发送";
+        questionInputEl.focus();
+        return;
+      }
+
+      const streamUI = createStreamingAssistantMessage();
 
       try {
-        if (!state.backendOnline) {
-          await new Promise((r) => setTimeout(r, 320));
-          const demo = getDemoReply(question);
-          appendMessage("assistant", demo.reply, demo);
-          return;
-        }
-
-        const res = await fetch("/api/chat", {
+        const res = await fetch("/api/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question, thread_id: tid })
         });
-        const data = await res.json();
+
         if (!res.ok) {
-          throw new Error(data.detail || `HTTP ${res.status}`);
+          let detail = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            detail = errJson.detail || detail;
+          } catch (_) {}
+          throw new Error(detail);
         }
-        appendMessage("assistant", data.reply, {
-          rewritten_question: data.rewritten_question,
-          sources: data.sources || []
-        });
+
+        if (!res.body) {
+          throw new Error("浏览器不支持流式响应读取");
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let finalTimings = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            if (!frame.trim()) continue;
+            let eventName = "message";
+            const dataLines = [];
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (dataLines.length === 0) continue;
+
+            let payload = {};
+            try {
+              payload = JSON.parse(dataLines.join("\n"));
+            } catch (_) {
+              continue;
+            }
+
+            if (eventName === "meta") {
+              streamUI.setMeta(payload);
+            } else if (eventName === "delta") {
+              if (payload.content) {
+                streamUI.appendToken(payload.content);
+              }
+            } else if (eventName === "done") {
+              finalTimings = payload.timings || null;
+            } else if (eventName === "error") {
+              throw new Error(payload.detail || "流式响应异常");
+            }
+          }
+        }
+
+        streamUI.finish(finalTimings);
+        syncSessionsFromBackend();
       } catch (err) {
-        appendMessage("assistant", `抱歉，请求处理出错：${err.message}`);
+        streamUI.fail(err.message);
       } finally {
         state.isSending = false;
         sendBtnEl.disabled = false;
@@ -1355,16 +1571,14 @@
       renderWelcomeCard();
       appendMessage("assistant", `已清空会话「${tid}」的聊天记录。`);
       showToast("会话记录已清空");
+      syncSessionsFromBackend();
     }
 
-    function createNewSession() {
+    async function createNewSession() {
       const suffix = Math.floor(100 + Math.random() * 900);
       const newTid = `merchant_${suffix}`;
-      if (!state.sessions.includes(newTid)) {
-        state.sessions.unshift(newTid);
-      }
-      switchThread(newTid);
-      showToast(`已创建并切换至 ${newTid}`);
+      await switchThread(newTid);
+      showToast(`已创建并保存会话 ${newTid}`);
     }
 
     function updateCharHint() {
@@ -1410,9 +1624,10 @@
     renderFaqStrip();
     renderWelcomeCard();
     updateCharHint();
-    checkHealth().then(() => {
+    checkHealth().then(async () => {
       if (state.backendOnline) {
-        loadHistory(true);
+        await syncSessionsFromBackend();
+        await loadHistory(true);
       }
     });
   </script>

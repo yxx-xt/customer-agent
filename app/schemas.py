@@ -4,7 +4,9 @@ from pydantic import BaseModel, Field
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, description="用户当前输入的问题")
-    thread_id: str = Field(default="default_user", min_length=1, description="会话 ID")
+    thread_id: str = Field(
+        default="default_user", min_length=1, max_length=128, description="会话 ID"
+    )
 
 
 class SourceItem(BaseModel):
@@ -23,7 +25,24 @@ class ChatResponse(BaseModel):
 
 
 class ClearRequest(BaseModel):
-    thread_id: str = Field(default="default_user", min_length=1, description="要清空的会话 ID")
+    thread_id: str = Field(
+        default="default_user", min_length=1, max_length=128, description="要清空的会话 ID"
+    )
+
+
+class SessionCreateRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=128, description="要创建或激活的会话 ID")
+
+
+class SessionItem(BaseModel):
+    thread_id: str
+    status: str = "active"
+    message_count: int = 0
+    updated_at: str | None = None
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionItem] = Field(default_factory=list)
 
 
 class HistoryResponse(BaseModel):
