@@ -1,0 +1,28 @@
+# Python 编译缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 环境变量与密钥（切勿提交）
+.env
+.env.*
+!.env.example
+
+# IDE 配置
+.idea/
+.vscode/
+*.swp
+
+# 本地数据库与缓存
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# 日志与系统文件
+*.log
+.DS_Store
+Thumbs.db
