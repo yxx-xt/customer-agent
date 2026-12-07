@@ -10,6 +10,7 @@ env/
 .env
 .env.*
 !.env.example
+models/reranker/
 
 # IDE 配置
 .idea/
