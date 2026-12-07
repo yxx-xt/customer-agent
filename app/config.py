@@ -28,6 +28,14 @@ class Settings:
     embed_model_name: str = os.getenv("EMBED_MODEL_NAME", "gemini-embedding-001")
     google_api_key: str = os.getenv("GOOGLE_API_KEY", "")
 
+    # --- RAG 混合检索与本地 FlagReranker 精排配置 ---
+    score_threshold: float = 0.35
+    rag_recall_top_k: int = 4
+    rag_final_top_k: int = 4
+    enable_rerank: bool = True
+    rerank_model_dir: str = str(Path(__file__).resolve().parents[1] / "models" / "reranker")
+    rerank_use_fp16: bool = True
+
     # 知识库默认路径与检索阈值
     knowledge_file: str = os.getenv("KNOWLEDGE_FILE", "data/knowledge.txt")
     score_threshold: float = float(os.getenv("RAG_SCORE_THRESHOLD", "0.55"))
@@ -42,7 +50,8 @@ class Settings:
     # LLM 配置
     zhipuai_api_key: str = os.getenv("ZHIPUAI_API_KEY", "")
     zhipuai_base_url: str = os.getenv("ZHIPUAI_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/")
-    llm_model: str = os.getenv("LLM_MODEL", "glm-5.3-flash")
+    llm_model: str = os.getenv("LLM_MODEL", "glm-5.3-flashx")
+    rewrite_llm_model: str = os.getenv("REWRITE_LLM_MODEL", "glm-4-flashx").strip()
 
     # 安全与限流配置
     api_access_token: str = os.getenv("API_ACCESS_TOKEN", "")

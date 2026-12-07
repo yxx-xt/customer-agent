@@ -44,6 +44,11 @@ class PostgresStore:
             "user": settings.pg_user,
             "password": settings.pg_password,
             "dbname": settings.pg_db,
+            "connect_timeout": 5,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
         }
 
     @property
@@ -58,9 +63,33 @@ class PostgresStore:
                     )
         return self._pool
 
+    def close_pool(self) -> None:
+        with self._pool_lock:
+            if self._pool is not None:
+                self._pool.closeall()
+                self._pool = None
+
+    def _acquire_healthy_conn(self):
+        """从连接池取出连接并执行 SELECT 1 探活，自动淘汰容器重启后的失效连接。"""
+        attempts = self._maxconn + 1
+        last_err: Exception | None = None
+        for _ in range(attempts):
+            conn = self.pool.getconn()
+            try:
+                if conn.closed:
+                    self.pool.putconn(conn, close=True)
+                    continue
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+                return conn
+            except psycopg2.Error as exc:
+                last_err = exc
+                self.pool.putconn(conn, close=True)
+        raise psycopg2.OperationalError(f"无法获取可用的 PostgreSQL 连接: {last_err}")
+
     @contextmanager
     def connection(self):
-        conn = self.pool.getconn()
+        conn = self._acquire_healthy_conn()
         broken = False
         try:
             yield conn
@@ -146,6 +175,48 @@ class PostgresStore:
                     (thread_id, role, content, rewritten_question, payload),
                 )
 
+    def add_turn_messages(
+        self,
+        thread_id: str,
+        user_content: str,
+        assistant_content: str,
+        rewritten_question: str | None = None,
+        user_metadata: dict[str, Any] | None = None,
+        assistant_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """在单个数据库事务内原子完成会话活跃度更新与一问一答写入。"""
+        user_payload = json.dumps(user_metadata or {}, ensure_ascii=False)
+        assistant_payload = json.dumps(assistant_metadata or {}, ensure_ascii=False)
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO chat_sessions (thread_id, status, updated_at)
+                    VALUES (%s, 'active', NOW())
+                    ON CONFLICT (thread_id)
+                    DO UPDATE SET status = 'active', updated_at = NOW();
+                    """,
+                    (thread_id,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO chat_messages (thread_id, role, content, rewritten_question, metadata)
+                    VALUES
+                        (%s, 'user', %s, %s, %s::jsonb),
+                        (%s, 'assistant', %s, %s, %s::jsonb);
+                    """,
+                    (
+                        thread_id,
+                        user_content,
+                        rewritten_question,
+                        user_payload,
+                        thread_id,
+                        assistant_content,
+                        rewritten_question,
+                        assistant_payload,
+                    ),
+                )
+
     def get_messages(self, thread_id: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -156,6 +227,28 @@ class PostgresStore:
                         SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
                         FROM chat_messages
                         WHERE thread_id = %s
+                        ORDER BY id DESC
+                        LIMIT %s
+                    ) recent
+                    ORDER BY id ASC;
+                    """,
+                    (thread_id, limit),
+                )
+                rows = cur.fetchall()
+        return [dict(r) for r in rows]
+
+    def get_rewrite_context(self, thread_id: str, limit: int = 8) -> list[dict[str, Any]]:
+        """轻量查询最近几轮有效对话纯文本，供意图改写使用，避免拉取大体积 JSONB。"""
+        with self.connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT role, content
+                    FROM (
+                        SELECT id, role, content
+                        FROM chat_messages
+                        WHERE thread_id = %s
+                          AND COALESCE((metadata->>'exclude_from_context')::boolean, FALSE) = FALSE
                         ORDER BY id DESC
                         LIMIT %s
                     ) recent
@@ -218,10 +311,24 @@ class PostgresStore:
                 )
                 indexes = [dict(r) for r in cur.fetchall()]
 
-                cur.execute("SELECT COUNT(*)::int AS cnt FROM chat_sessions;")
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS cnt
+                    FROM chat_sessions
+                    WHERE thread_id NOT LIKE %s ESCAPE '\\';
+                    """,
+                    ("\\_\\_%",),
+                )
                 session_total = cur.fetchone()["cnt"]
 
-                cur.execute("SELECT COUNT(*)::int AS cnt FROM chat_messages;")
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int AS cnt
+                    FROM chat_messages
+                    WHERE thread_id NOT LIKE %s ESCAPE '\\';
+                    """,
+                    ("\\_\\_%",),
+                )
                 message_total = cur.fetchone()["cnt"]
 
                 if thread_id:
@@ -240,10 +347,11 @@ class PostgresStore:
                         """
                         SELECT id, thread_id, role, content, rewritten_question, metadata, created_at
                         FROM chat_messages
+                        WHERE thread_id NOT LIKE %s ESCAPE '\\'
                         ORDER BY id DESC
                         LIMIT %s;
                         """,
-                        (message_limit,),
+                        ("\\_\\_%", message_limit),
                     )
                 messages = [dict(r) for r in cur.fetchall()]
 

@@ -34,7 +34,12 @@ def verify_api_token(x_api_key: str | None = Header(default=None)) -> None:
 async def lifespan(app: FastAPI):
     settings.validate()
     await asyncio.to_thread(postgres_store.init_tables)
-    yield
+    # 预热 Milvus gRPC 连接与数据库上下文
+    await asyncio.to_thread(lambda: rag_retriever.client.has_collection(settings.milvus_collection_name))
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(postgres_store.close_pool)
 
 
 app = FastAPI(

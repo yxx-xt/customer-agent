@@ -1,5 +1,6 @@
 import argparse
 from pathlib import Path
+import time
 from langchain_core.documents import Document
 from pymilvus import DataType, MilvusClient
 from app.config import settings
@@ -15,7 +16,7 @@ def load_and_split(file_path: Path) -> list[Document]:
     return [doc for doc in split_knowledge_file(str(file_path)) if doc.page_content.strip()]
 
 
-def recreate_collection(client: MilvusClient, collection_name: str, dim: int) -> None:
+def create_physical_collection(client: MilvusClient, collection_name: str, dim: int) -> None:
     if client.has_collection(collection_name):
         client.drop_collection(collection_name)
 
@@ -43,6 +44,35 @@ def recreate_collection(client: MilvusClient, collection_name: str, dim: int) ->
     )
 
 
+def switch_alias_atomically(
+    client: MilvusClient, alias_name: str, new_physical_name: str
+) -> None:
+    old_physical_name: str | None = None
+    is_existing_alias = False
+
+    try:
+        alias_info = client.describe_alias(alias_name)
+        if isinstance(alias_info, dict) and alias_info.get("collection_name"):
+            old_physical_name = alias_info["collection_name"]
+            is_existing_alias = True
+    except Exception:
+        is_existing_alias = False
+
+    if is_existing_alias:
+        client.alter_alias(collection_name=new_physical_name, alias=alias_name)
+        if (
+            old_physical_name
+            and old_physical_name != new_physical_name
+            and old_physical_name in client.list_collections()
+        ):
+            client.drop_collection(old_physical_name)
+    else:
+        # 若此前存在同名的非别名物理集合，先清理再绑定别名
+        if alias_name in client.list_collections():
+            client.drop_collection(alias_name)
+        client.create_alias(collection_name=new_physical_name, alias=alias_name)
+
+
 def ingest(file_path: Path) -> None:
     docs = load_and_split(file_path)
     if not docs:
@@ -55,7 +85,10 @@ def ingest(file_path: Path) -> None:
     print(f"向量生成完成 | 维度: {dim} | 缓存统计: {rag_retriever.cache.stats()}")
 
     client = rag_retriever.client
-    recreate_collection(client, settings.milvus_collection_name, dim=dim)
+    alias_name = settings.milvus_collection_name
+    physical_name = f"{alias_name}_{int(time.time())}"
+
+    create_physical_collection(client, physical_name, dim=dim)
 
     rows = [
         {
@@ -71,12 +104,16 @@ def ingest(file_path: Path) -> None:
         for idx, (doc, vec) in enumerate(zip(docs, vectors))
     ]
 
-    client.insert(collection_name=settings.milvus_collection_name, data=rows)
-    client.flush(settings.milvus_collection_name)
-    stats = client.get_collection_stats(settings.milvus_collection_name)
+    client.insert(collection_name=physical_name, data=rows)
+    client.flush(physical_name)
+    client.load_collection(physical_name)
+
+    switch_alias_atomically(client, alias_name=alias_name, new_physical_name=physical_name)
+
+    stats = client.get_collection_stats(alias_name)
     print(
-        f"入库完成 | 数据库: {settings.milvus_db_name} | "
-        f"集合: {settings.milvus_collection_name} | 统计: {stats}"
+        f"热更新入库完成 | 数据库: {settings.milvus_db_name} | "
+        f"别名: {alias_name} -> 物理集合: {physical_name} | 统计: {stats}"
     )
 
 
